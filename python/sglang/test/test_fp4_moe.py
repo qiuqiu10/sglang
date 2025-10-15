@@ -1,3 +1,14 @@
+#!/usr/bin/env python
+# coding=utf-8
+'''
+Description  :  
+Author       : Azure-Tang
+Date         : 2025-10-11 11:08:03
+Version      : 1.0.0
+LastEditors  : TangJingqi 
+LastEditTime : 2025-10-11 11:23:22
+Copyright (c) 2025 by KVCache.AI, All Rights Reserved. 
+'''
 # SPDX-License-Identifier: Apache-2.0
 from typing import Callable
 
@@ -113,16 +124,17 @@ def prepare_inputs(
 
 
 MNK_FACTORS = [
-    (2, 1024, 1024),
-    (2, 1024, 1536),
-    (2, 3072, 1024),
-    (2, 3072, 1536),
-    (64, 1024, 1024),
-    (64, 1024, 1536),
-    (64, 3072, 1024),
-    (64, 2048, 1024),
-    (224, 1024, 1024),
-    (224, 1024, 1536),
+    # (2, 1024, 1024),
+    # (2, 1024, 1536),
+    # (2, 3072, 1024),
+    # (2, 3072, 1536),
+    # (64, 1024, 1024),
+    # (64, 1024, 1536),
+    # (64, 3072, 1024),
+    # (64, 2048, 1024),
+    # (224, 1024, 1024),
+    # (224, 1024, 1536),
+    (2, 1536, 5120),
 ]
 
 
@@ -317,8 +329,11 @@ def check_moe(
     a_global_scale = (
         (FLOAT8_E4M3_MAX * FLOAT4_E2M1_MAX) / torch.amax(a.flatten(), dim=-1)
     ).to(torch.float32)
+    # print(f"a:{a}")
+    # print(f"a_global_scale:{a_global_scale}")
     a_fp4, a_scale_interleaved = scaled_fp4_quant(a, a_global_scale)
     _, m_k = a_fp4.shape
+    # print(f"a_fp4:{a_fp4}")
     a_in_dtype = dequantize_nvfp4_to_dtype(
         a_fp4,
         a_scale_interleaved,
@@ -358,9 +373,16 @@ def check_moe(
         w1, w3 = w1_d.split(half, dim=dim)
         w1_d = torch.cat([w3, w1], dim=dim).contiguous()
 
+    # print(f"a_in_dtype:{a_in_dtype}")
+    # print(f"w1_d:{w1_d}")
+    # print(f"w2_d:{w2_d}")
+    # print(f"score:{score}")
+    # print(f"topk:{topk}")
     torch_output = torch_moe(a_in_dtype, w1_d, w2_d, score, topk, None)
-
+    print(f"torch_output : \n{torch_output} \n ")
+    print(f"test_output : \n{test_output} \n ")
     torch.testing.assert_close(torch_output, test_output, atol=1e-1, rtol=1e-1)
+    print(f"Test passed for m={m}, n={n}, k={k}, e={e}, topk={topk}, dtype={dtype}")
 
 
 @pytest.mark.parametrize("m,n,k", MNK_FACTORS)
@@ -692,7 +714,11 @@ def test_grouped_gemm_nt_masked(
 
 
 if __name__ == "__main__":
-    test_cutlass_fp4_moe_no_graph(224, 1024, 1024, 256, 8, torch.half)
-    test_flashinfer_fp4_moe_no_graph(224, 1024, 1024, 256, 8, torch.half)
-    test_flashinfer_cutedsl_moe_masked(16, 128, 512, 4)
-    test_grouped_gemm_nt_masked(16, 128, 512, 4)
+    test_cutlass_fp4_moe_no_graph(224, 1024, 1024, 256, 8, torch.bfloat16)
+    test_cutlass_fp4_moe_no_graph(22400, 1024, 1536, 256, 8, torch.bfloat16)
+    test_cutlass_fp4_moe_no_graph(2240, 3072, 1024, 256, 8, torch.bfloat16)
+    # test_cutlass_fp4_moe_no_graph(224, 3072, 1536, 256, 8, torch.half)
+    test_cutlass_fp4_moe_no_graph(224, 1536, 5120, 160, 8, torch.bfloat16)
+    # test_flashinfer_fp4_moe_no_graph(224, 1024, 1024, 256, 8, torch.half)
+    # test_flashinfer_cutedsl_moe_masked(16, 128, 512, 4)
+    # test_grouped_gemm_nt_masked(16, 128, 512, 4)

@@ -22,10 +22,11 @@ FLOAT8_E4M3_MAX = torch.finfo(torch.float8_e4m3fn).max
 # TP1 shapes
 WEIGHT_SHAPES = {
     "meta-llama/Llama-3.1-8B-Instruct": [
-        ([4096, 6144], 1),
-        ([4096, 4096], 0),
-        ([4096, 28672], 1),
-        ([14336, 4096], 0),
+        ([4096, 4096], 1)
+        # ([4096, 6144], 1),
+        # ([4096, 4096], 0),
+        # ([4096, 28672], 1),
+        # ([14336, 4096], 0),
     ],
     "meta-llama/Llama-3.3-70B-Instruct": [
         ([8192, 10240], 1),
@@ -73,7 +74,7 @@ WEIGHT_SHAPES = {
 @triton.testing.perf_report(
     triton.testing.Benchmark(
         x_names=["batch_size"],
-        x_vals=[1, 16, 64, 128, 256, 512, 1024, 2048],
+        x_vals=[1, 16, 64, 128, 256, 512, 1024, 2048, 4096],
         x_log=False,
         line_arg="provider",
         line_vals=[

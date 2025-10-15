@@ -19,11 +19,30 @@ limitations under the License.
 
 // clang-format off
 #include "cutlass/cutlass.h"
+
+#include "cute/tensor.hpp"
+#include "cutlass/tensor_ref.h"
+#include "cutlass/epilogue/thread/linear_combination.h"
+#include "cutlass/gemm/dispatch_policy.hpp"
 #include "cutlass/gemm/collective/collective_builder.hpp"
 #include "cutlass/epilogue/collective/collective_builder.hpp"
+#include "cutlass/detail/sm100_blockscaled_layout.hpp"
 #include "cutlass/gemm/device/gemm_universal_adapter.h"
 #include "cutlass/gemm/kernel/gemm_universal.hpp"
+#include "cutlass/gemm/kernel/tile_scheduler_params.h"
+
+#include "cutlass/util/command_line.h"
+#include "cutlass/util/distribution.h"
+#include "cutlass/util/host_tensor.h"
 #include "cutlass/util/packed_stride.hpp"
+#include "cutlass/util/tensor_view_io.h"
+#include "cutlass/util/reference/device/gemm.h"
+#include "cutlass/util/reference/device/tensor_compare.h"
+#include "cutlass/util/reference/host/tensor_fill.h"
+#include "cutlass/util/reference/host/gett.hpp"
+#include "cutlass/util/reference/host/tensor_norm.h"
+#include "cutlass/util/reference/host/tensor_compare.h"
+
 // clang-format on
 
 /**
@@ -42,70 +61,28 @@ using namespace cute;
 template <typename T>
 struct KernelConfigM128 {
   using OutputType = T;
-  using MmaTileShape = Shape<_128, _256, _256>;
-  using ClusterShape = Shape<int, int, _1>;
-  using EpilogueTile = Shape<_128, _64>;  // Avoid register spilling
-  using EpilogueSchedule = cutlass::epilogue::TmaWarpSpecialized1Sm;
-  using MainloopSchedule = cutlass::gemm::KernelTmaWarpSpecialized1SmNvf4Sm100;
-  const static dim3 preferred_cluster;
-  const static dim3 fallback_cluster;
 };
-template <typename T>
-const dim3 KernelConfigM128<T>::preferred_cluster(1, 4, 1);
-template <typename T>
-const dim3 KernelConfigM128<T>::fallback_cluster(1, 2, 1);
 
 // Config(half_t/bfloat16_t) for M <= 256
 template <typename T>
 struct KernelConfigM256 {
   using OutputType = T;
-  using MmaTileShape = Shape<_256, _256, _256>;
-  using ClusterShape = Shape<int, int, _1>;
-  using EpilogueTile = Shape<_128, _64>;  // Avoid register spilling
-  using EpilogueSchedule = cutlass::epilogue::TmaWarpSpecialized2Sm;
-  using MainloopSchedule = cutlass::gemm::KernelTmaWarpSpecialized2SmNvf4Sm100;
-  const static dim3 preferred_cluster;
-  const static dim3 fallback_cluster;
 };
-template <typename T>
-const dim3 KernelConfigM256<T>::preferred_cluster(2, 4, 1);
-template <typename T>
-const dim3 KernelConfigM256<T>::fallback_cluster(2, 1, 1);
 
 // Default config(half_t/bfloat16_t) for M > 256
 template <typename T>
 struct KernelConfigDefault {
   using OutputType = T;
-  using MmaTileShape = Shape<_256, _256, _256>;
-  using ClusterShape = Shape<int, int, _1>;
-  using EpilogueTile = Shape<_128, _64>;  // Avoid register spilling
-  using EpilogueSchedule = cutlass::epilogue::TmaWarpSpecialized2Sm;
-  using MainloopSchedule = cutlass::gemm::KernelTmaWarpSpecialized2SmNvf4Sm100;
-  const static dim3 preferred_cluster;
-  const static dim3 fallback_cluster;
 };
-template <typename T>
-const dim3 KernelConfigDefault<T>::preferred_cluster(4, 4, 1);
-template <typename T>
-const dim3 KernelConfigDefault<T>::fallback_cluster(2, 1, 1);
 
 struct KernelConfigFp32 {
   using OutputType = float;
-  using MmaTileShape = Shape<_128, _128, _256>;
-  using ClusterShape = Shape<int, int, _1>;
-  using EpilogueTile = cutlass::epilogue::collective::EpilogueTileAuto;
-  using EpilogueSchedule = cutlass::epilogue::TmaWarpSpecialized1Sm;
-  using MainloopSchedule = cutlass::gemm::KernelTmaWarpSpecialized1SmNvf4Sm100;
-  const static dim3 preferred_cluster;
-  const static dim3 fallback_cluster;
 };
-const dim3 KernelConfigFp32::preferred_cluster = dim3(1, 4, 1);
-const dim3 KernelConfigFp32::fallback_cluster = dim3(1, 2, 1);
 
-template <typename KernelConfig>
+// template <typename KernelConfig>
 struct Fp4GemmSm100 {
-  using Config = KernelConfig;  // For generating args
-  using OutputType = typename KernelConfig::OutputType;
+  // using OutputType = typename KernelConfig::OutputType;
+  using OutputType = cutlass::bfloat16_t; 
   // A matrix configuration
   using ElementA = cutlass::nv_float4_t<cutlass::float_e2m1_t>;
   using LayoutATag = cutlass::layout::RowMajor;
@@ -125,15 +102,15 @@ struct Fp4GemmSm100 {
   static constexpr int AlignmentC = 128 / cutlass::sizeof_bits<ElementC>::value;
   // Kernel functional config
   using ElementAccumulator = float;
-  using ArchTag = cutlass::arch::Sm100;
+  using ArchTag = cutlass::arch::Sm120;
   using OperatorClass = cutlass::arch::OpClassBlockScaledTensorOp;
 
   // Kernel Perf config
-  using MmaTileShape = typename KernelConfig::MmaTileShape;
-  using ClusterShape = typename KernelConfig::ClusterShape;
-  using EpilogueTile = typename KernelConfig::EpilogueTile;
-  using EpilogueSchedule = typename KernelConfig::EpilogueSchedule;
-  using MainloopSchedule = typename KernelConfig::MainloopSchedule;
+  using MmaTileShape = Shape<_128,_128,_128>;
+  using ClusterShape = Shape<_1,_1,_1>;  
+  using EpilogueTile = cutlass::epilogue::collective::EpilogueTileAuto;
+  using EpilogueSchedule = cutlass::epilogue::collective::EpilogueScheduleAuto;
+  using MainloopSchedule = cutlass::gemm::collective::KernelScheduleAuto;
 
   using CollectiveEpilogue = typename cutlass::epilogue::collective::CollectiveBuilder<
       ArchTag,
@@ -235,9 +212,7 @@ typename T::Gemm::Arguments args_from_options(
        stride_D}};
   auto& fusion_args = arguments.epilogue.thread;
   fusion_args.alpha_ptr = static_cast<ElementCompute const*>(alpha.data_ptr());
-  using KernelConfig = typename T::Config;
-  arguments.hw_info.cluster_shape = KernelConfig::preferred_cluster;
-  arguments.hw_info.cluster_shape_fallback = KernelConfig::fallback_cluster;
+  // using KernelConfig = typename T::Config;
   return arguments;
 }
 
@@ -257,14 +232,23 @@ void runGemm(
   auto arguments = args_from_options<T>(D, A, B, A_sf, B_sf, alpha, m, n, k);
 
   size_t workspace_size = T::Gemm::get_workspace_size(arguments);
-  auto const workspace_options = torch::TensorOptions().dtype(torch::kUInt8).device(A.device());
-  auto workspace = torch::empty(workspace_size, workspace_options);
+  // auto const workspace_options = torch::TensorOptions().dtype(torch::kUInt8).device(A.device());
+  // auto workspace = torch::empty(workspace_size, workspace_options);
+  cutlass::device_memory::allocation<uint8_t> workspace(workspace_size);
 
   CUTLASS_CHECK(gemm.can_implement(arguments));
+  // int max_smem_per_block;
+  // cudaDeviceGetAttribute(&max_smem_per_block, cudaDevAttrMaxSharedMemoryPerBlockOptin, 0);
+  // std::cout << "Max opt-in shared memory per block: " << max_smem_per_block << std::endl;
+  // fflush(stdout);
 
-  CUTLASS_CHECK(gemm.initialize(arguments, workspace.data_ptr(), stream));
+  // CUTLASS_CHECK(gemm.initialize(arguments, workspace.data_ptr(), stream));
+  CUTLASS_CHECK(gemm.initialize(arguments, workspace.get(), stream));
 
-  CUTLASS_CHECK(gemm.run(arguments, workspace.data_ptr(), stream));
+  // CUTLASS_CHECK(gemm.run(arguments, workspace.data_ptr(), stream));
+  CUTLASS_CHECK(gemm.run(arguments, workspace.get(), stream));
+
+  // CUTLASS_CHECK(gemm.run(arguments, workspace.data_ptr(), stream));
 }
 
 // Dispatch function to select appropriate config based on M
@@ -280,16 +264,17 @@ void cutlassFp4GemmDispatch(
     int64_t n,
     int64_t k,
     cudaStream_t stream) {
-  if (m <= 128) {
-    // m in [1, 128]
-    runGemm<Fp4GemmSm100<KernelConfigM128<OutType>>>(D, A, B, A_sf, B_sf, alpha, m, n, k, stream);
-  } else if (m <= 256) {
-    // m in (128, 256]
-    runGemm<Fp4GemmSm100<KernelConfigM256<OutType>>>(D, A, B, A_sf, B_sf, alpha, m, n, k, stream);
-  } else {
-    // m in (256, inf)
-    runGemm<Fp4GemmSm100<KernelConfigDefault<OutType>>>(D, A, B, A_sf, B_sf, alpha, m, n, k, stream);
-  }
+  runGemm<Fp4GemmSm100>(D, A, B, A_sf, B_sf, alpha, m, n, k, stream);
+  // if (m <= 128) {
+  //   // m in [1, 128]
+  //   runGemm<Fp4GemmSm100<KernelConfigM128<OutType>>>(D, A, B, A_sf, B_sf, alpha, m, n, k, stream);
+  // } else if (m <= 256) {
+  //   // m in (128, 256]
+  //   runGemm<Fp4GemmSm100<KernelConfigM256<OutType>>>(D, A, B, A_sf, B_sf, alpha, m, n, k, stream);
+  // } else {
+  //   // m in (256, inf)
+  //   runGemm<Fp4GemmSm100<KernelConfigDefault<OutType>>>(D, A, B, A_sf, B_sf, alpha, m, n, k, stream);
+  // }
 }
 
 // Dispatch function to select appropriate config based on M
@@ -305,7 +290,8 @@ void cutlassFp4GemmDispatch<float>(
     int64_t n,
     int64_t k,
     cudaStream_t stream) {
-  runGemm<Fp4GemmSm100<KernelConfigFp32>>(D, A, B, A_sf, B_sf, alpha, m, n, k, stream);
+  // runGemm<Fp4GemmSm100<KernelConfigFp32>>(D, A, B, A_sf, B_sf, alpha, m, n, k, stream);
+  runGemm<Fp4GemmSm100>(D, A, B, A_sf, B_sf, alpha, m, n, k, stream);
 }
 
 #else

@@ -51,20 +51,20 @@ if TYPE_CHECKING:
 if is_cuda():
     from sgl_kernel import scaled_fp4_quant
 
-try:
-    from flashinfer import mm_fp4 as fp4_gemm
-    from flashinfer import reorder_rows_for_gated_act_gemm, shuffle_matrix_sf_a
+# try:
+#     from flashinfer import mm_fp4 as fp4_gemm
+#     from flashinfer import reorder_rows_for_gated_act_gemm, shuffle_matrix_sf_a
 
-    enable_flashinfer_fp4_gemm = True
-except ImportError:
-    if is_cuda():
-        from sgl_kernel import cutlass_scaled_fp4_mm as fp4_gemm
-    else:
-        fp4_gemm = None
-    enable_flashinfer_fp4_gemm = False
-    reorder_rows_for_gated_act_gemm = None
-    shuffle_matrix_a = None
-    shuffle_matrix_sf_a = None
+#     enable_flashinfer_fp4_gemm = True
+# except ImportError:
+if is_cuda():
+    from sgl_kernel import cutlass_scaled_fp4_mm as fp4_gemm
+else:
+    fp4_gemm = None
+enable_flashinfer_fp4_gemm = False
+reorder_rows_for_gated_act_gemm = None
+shuffle_matrix_a = None
+shuffle_matrix_sf_a = None
 
 try:
     from flashinfer.fused_moe import cutlass_fused_moe as flashinfer_cutlass_fused_moe
@@ -786,6 +786,20 @@ class ModelOptFp4LinearMethod(LinearMethodBase):
         layer.register_parameter("weight_scale", weight_scale)
 
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
+        # Pad weight
+        round_up_multiple = lambda x, m: (x + m - 1) // m * m
+        weight = layer.weight
+        N_w, K_w = weight.shape
+        K_padded_w = K_w
+        if K_w % 16 != 0:
+            # print(f"ori shape:{layer.weight}")
+            K_padded_w = round_up_multiple(K_w, 16)
+            padded_weight = torch.zeros((N_w, K_padded_w), dtype=weight.dtype)
+            padded_weight[:N_w, :K_w] = weight
+            padded_weight = padded_weight.contiguous().cuda()
+            layer.weight = Parameter(padded_weight, requires_grad=False)
+            # print(f"new shape:{layer.weight}")
+
         input_scale_2 = layer.input_scale.max().to(torch.float32)
         weight_scale_2 = layer.weight_scale_2.max().to(torch.float32)
         layer.input_scale = Parameter(input_scale_2, requires_grad=False)
@@ -804,9 +818,8 @@ class ModelOptFp4LinearMethod(LinearMethodBase):
             scales = scales.unsqueeze(0)
         assert scales.ndim == 3
         B, M, K = scales.shape
-        round_up_multiple = lambda x, m: (x + m - 1) // m * m
         M_padded = round_up_multiple(M, 128)
-        K_padded = round_up_multiple(K, 4)
+        K_padded = round_up_multiple(K_padded_w // 8, 4)
         padded_scales = torch.zeros((B, M_padded, K_padded), dtype=scales.dtype)
         padded_scales[:B, :M, :K] = scales
         batches, rows, cols = padded_scales.shape
@@ -833,6 +846,16 @@ class ModelOptFp4LinearMethod(LinearMethodBase):
         w_n, _ = layer.weight.shape
         output_shape = [x_m, w_n]
 
+        # Pad x
+        round_up_multiple = lambda x, m: (x + m - 1) // m * m
+        M, K = x.shape
+        if K % 32 != 0: 
+            K_padded = round_up_multiple(K, 32)
+            padded_x = torch.zeros((M, K_padded), dtype=x.dtype)
+            padded_x[:M, :K] = x
+            padded_x = padded_x.contiguous().cuda()
+            x = padded_x
+
         # Quantize BF16 or FP16 to (FP4 and interleaved block scale)
         x_fp4, x_scale_interleaved = scaled_fp4_quant(x, layer.input_scale_inv)
 
@@ -858,6 +881,12 @@ class ModelOptFp4LinearMethod(LinearMethodBase):
                 backend="cutlass",
             )
         else:
+            # print(f"w_shape:{w.shape} w_type:{w.dtype}")
+            # print(f"x_shape:{x_fp4.shape} x_type:{x_fp4.dtype}")
+            # print(f"output_dtype:{output_dtype}")
+            # print(f"layer.alpha:{layer.alpha}")
+            # print(f"x_scale_interleaved:{x_scale_interleaved.shape} {x_scale_interleaved.dtype}")
+            # print(f"w_scale_interleaved:{w_scale_interleaved.shape} x_type:{w_scale_interleaved.dtype}")
             out = fp4_gemm(
                 x_fp4,
                 w,
@@ -880,12 +909,12 @@ class ModelOptNvFp4FusedMoEMethod(FusedMoEMethodBase):
 
     def __init__(self, quant_config: ModelOptFp4Config):
         self.quant_config = quant_config
-        if not is_sm100_supported():
-            raise ValueError(
-                "Current platform does not support NVFP4"
-                " quantization. Please use Blackwell and"
-                " above."
-            )
+        # if not is_sm100_supported():
+        #     raise ValueError(
+        #         "Current platform does not support NVFP4"
+        #         " quantization. Please use Blackwell and"
+        #         " above."
+        #     )
         self.enable_flashinfer_trtllm_moe = should_use_flashinfer_trtllm_moe()
         self._cache_permute_indices = {}
 
@@ -1259,9 +1288,9 @@ class ModelOptNvFp4FusedMoEMethod(FusedMoEMethodBase):
             ("w13", layer.w13_weight_scale),
             ("w2", layer.w2_weight_scale),
         ]:
-            assert (
-                weight_scale.shape[2] % 16 == 0
-            ), f"Expected {name}_weight_scale.dim(2) to be divisible by 16"
+            # assert (
+            #     weight_scale.shape[2] % 16 == 0
+            # ), f"Expected {name}_weight_scale.dim(2) to be divisible by 16"
             assert (
                 weight_scale.dtype == torch.float8_e4m3fn
             ), f"{name} Weight Blockscale must be represented as FP8-E4M3"

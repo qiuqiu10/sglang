@@ -676,25 +676,30 @@ class Glm4MoeDecoderLayer(DeepseekV2DecoderLayer):
         zero_allocator: BumpAllocator,
         gemm_output_zero_allocator: BumpAllocator = None,
     ) -> torch.Tensor:
+        print(f"begin layer {self.layer_id}")
         hidden_states, residual = self.layer_communicator.prepare_attn(
             hidden_states, residual, forward_batch
         )
+        print(f"before attn:{hidden_states}")
 
         hidden_states = self.self_attn(
             positions=positions,
             hidden_states=hidden_states,
             forward_batch=forward_batch,
         )
+        print(f"after attn:{hidden_states}")
 
         hidden_states, residual = self.layer_communicator.prepare_mlp(
             hidden_states, residual, forward_batch
         )
 
+        print(f"before mlp:{hidden_states}")
         hidden_states = self.mlp(hidden_states, forward_batch)
 
         hidden_states, residual = self.layer_communicator.postprocess_layer(
             hidden_states, residual, forward_batch
         )
+        print(f"after mlp:{hidden_states}")
 
         return hidden_states, residual
 

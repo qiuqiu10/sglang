@@ -178,7 +178,7 @@ void run_get_group_gemm_starts(
   }
 }
 
-template <typename OutType>
+// template <typename OutType>
 void run_fp4_blockwise_scaled_group_mm(
     torch::Tensor& output,
     const torch::Tensor& a,
@@ -200,7 +200,8 @@ void run_fp4_blockwise_scaled_group_mm(
   using ElementA = cutlass::nv_float4_t<cutlass::float_e2m1_t>;
   using ElementB = cutlass::nv_float4_t<cutlass::float_e2m1_t>;
 
-  using ElementC = OutType;
+  // using ElementC = OutType;
+  using ElementC = cutlass::bfloat16_t;
   using ElementD = ElementC;
   using ElementAccumulator = float;
   // Layout definitions
@@ -216,7 +217,7 @@ void run_fp4_blockwise_scaled_group_mm(
   static constexpr int AlignmentD = 128 / cutlass::sizeof_bits<ElementD>::value;
 
   // Architecture definitions
-  using ArchTag = cutlass::arch::Sm100;
+  using ArchTag = cutlass::arch::Sm120;
   using EpilogueOperatorClass = cutlass::arch::OpClassTensorOp;             // Epilogue Operator class tag
   using MainloopOperatorClass = cutlass::arch::OpClassBlockScaledTensorOp;  // Mainloop Operator class tag
   using StageCountType = cutlass::gemm::collective::StageCountAuto;         // Stage count maximized based
@@ -225,8 +226,8 @@ void run_fp4_blockwise_scaled_group_mm(
   using ClusterShape = Shape<_1, _1, _1>;
   struct MMA1SMConfig {
     using MmaTileShape = Shape<_128, _128, _128>;
-    using KernelSchedule = cutlass::gemm::KernelPtrArrayTmaWarpSpecialized1SmNvf4Sm100;  // Kernel to launch
-    using EpilogueSchedule = cutlass::epilogue::PtrArrayTmaWarpSpecialized1Sm;           // Epilogue to launch
+    using KernelSchedule = cutlass::gemm::collective::KernelScheduleAuto;  // Kernel to launch
+    using EpilogueSchedule = cutlass::epilogue::collective::EpilogueScheduleAuto;           // Epilogue to launch
   };
 
   using CollectiveEpilogue = typename cutlass::epilogue::collective::CollectiveBuilder<
@@ -234,7 +235,8 @@ void run_fp4_blockwise_scaled_group_mm(
       EpilogueOperatorClass,
       typename MMA1SMConfig::MmaTileShape,
       ClusterShape,
-      Shape<_128, _64>,
+    //   Shape<_128, _64>,
+      cutlass::epilogue::collective::EpilogueTileAuto,
       ElementAccumulator,
       ElementAccumulator,
       ElementC,
@@ -317,8 +319,7 @@ void run_fp4_blockwise_scaled_group_mm(
 
   // Set the Scheduler info
   cutlass::KernelHardwareInfo hw_info;
-  using RasterOrderOptions = typename cutlass::gemm::kernel::detail::PersistentTileSchedulerSm100GroupParams<
-      typename ProblemShape::UnderlyingProblemShape>::RasterOrderOptions;
+  using RasterOrderOptions = cutlass::gemm::kernel::detail::RasterOrderOptions;
   typename Gemm::GemmKernel::TileSchedulerArguments scheduler;
   scheduler.raster_order = RasterOrderOptions::AlongM;
   hw_info.device_id = a.get_device();
@@ -428,39 +429,54 @@ void cutlass_fp4_group_mm(
   int E = static_cast<int>(b.size(0));
   int K = static_cast<int>(2 * b.size(2));
 
-  if (output.scalar_type() == torch::kBFloat16) {
-    run_fp4_blockwise_scaled_group_mm<cutlass::bfloat16_t>(
-        output,
-        a,
-        b,
-        a_blockscale,
-        b_blockscales,
-        alphas,
-        ab_strides,
-        c_strides,
-        problem_sizes,
-        expert_offsets,
-        sf_offsets,
-        M,
-        N,
-        K);
-  } else {
-    run_fp4_blockwise_scaled_group_mm<cutlass::half_t>(
-        output,
-        a,
-        b,
-        a_blockscale,
-        b_blockscales,
-        alphas,
-        ab_strides,
-        c_strides,
-        problem_sizes,
-        expert_offsets,
-        sf_offsets,
-        M,
-        N,
-        K);
-  }
+  run_fp4_blockwise_scaled_group_mm(
+          output,
+          a,
+          b,
+          a_blockscale,
+          b_blockscales,
+          alphas,
+          ab_strides,
+          c_strides,
+          problem_sizes,
+          expert_offsets,
+          sf_offsets,
+          M,
+          N,
+          K);
+  // if (output.scalar_type() == torch::kBFloat16) {
+  //   run_fp4_blockwise_scaled_group_mm<cutlass::bfloat16_t>(
+  //       output,
+  //       a,
+  //       b,
+  //       a_blockscale,
+  //       b_blockscales,
+  //       alphas,
+  //       ab_strides,
+  //       c_strides,
+  //       problem_sizes,
+  //       expert_offsets,
+  //       sf_offsets,
+  //       M,
+  //       N,
+  //       K);
+  // } else {
+  //   run_fp4_blockwise_scaled_group_mm<cutlass::half_t>(
+  //       output,
+  //       a,
+  //       b,
+  //       a_blockscale,
+  //       b_blockscales,
+  //       alphas,
+  //       ab_strides,
+  //       c_strides,
+  //       problem_sizes,
+  //       expert_offsets,
+  //       sf_offsets,
+  //       M,
+  //       N,
+  //       K);
+  // }
 #else
   TORCH_CHECK_NOT_IMPLEMENTED(
       false,

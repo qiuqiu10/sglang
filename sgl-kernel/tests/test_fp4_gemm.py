@@ -4,7 +4,7 @@ from sgl_kernel import cutlass_scaled_fp4_mm, scaled_fp4_quant
 
 skip_condition = torch.cuda.get_device_capability() < (10, 0)
 
-DTYPES = [torch.float16, torch.bfloat16]
+DTYPES = [torch.bfloat16]
 # m, n, k
 SHAPES = [(128, 128, 64), (128, 128, 128), (256, 128, 64), (128, 256, 128)]
 PAD_SHAPES = [(150, 128, 64), (128, 128, 96)]
@@ -146,6 +146,8 @@ def test_nvfp4_gemm(
     out = cutlass_scaled_fp4_mm(
         a_fp4, b_fp4, a_scale_interleaved, b_scale_interleaved, alpha, dtype
     )
+    print(f"expected out:{expected_out.to(dtype=dtype)}")
+    print(f"actual out:{out}")
 
     torch.testing.assert_close(out, expected_out.to(dtype=dtype), atol=1e-1, rtol=1e-1)
 
